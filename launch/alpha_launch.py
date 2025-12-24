@@ -1,10 +1,11 @@
 # Developer: Mike Degany, mike.degany@gmail.com
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, RegisterEventHandler, LogInfo
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch.conditions import IfCondition
+from launch.event_handlers import OnProcessExit
 
 def generate_launch_description():
     # Arguments
@@ -118,9 +119,17 @@ def generate_launch_description():
         rgb_left_folder, rgb_right_folder, velodyne_folder, imu_folder,
         start_time, end_time,
         create_dirs,
-        rgb_left_extractor,
-        rgb_right_extractor,
-        velodyne_extractor,
-        imu_extractor
+        RegisterEventHandler(
+            event_handler=OnProcessExit(
+                target_action=create_dirs,
+                on_exit=[
+                    LogInfo(msg='Directories created, starting extractors...'),
+                    rgb_left_extractor,
+                    rgb_right_extractor,
+                    velodyne_extractor,
+                    imu_extractor
+                ]
+            )
+        )
     ])
 

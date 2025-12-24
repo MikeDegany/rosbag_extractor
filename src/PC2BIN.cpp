@@ -155,6 +155,21 @@ namespace ros2bag_extractor
                     out.write(reinterpret_cast<const char*>(&(*iter_line)), sizeof(uint8_t));
                 }
             }
+        } else if (lidar_type_ == "Hesai") {
+            sensor_msgs::PointCloud2ConstIterator<float> iter_intensity(*msg, "intensity");
+            sensor_msgs::PointCloud2ConstIterator<double> iter_timestamp(*msg, "timestamp"); 
+            sensor_msgs::PointCloud2ConstIterator<uint16_t> iter_ring(*msg, "ring");
+            
+            for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_intensity, ++iter_timestamp, ++iter_ring) {
+                 if (!std::isnan(*iter_x) && !std::isnan(*iter_y) && !std::isnan(*iter_z)) {
+                    out.write(reinterpret_cast<const char*>(&(*iter_x)), sizeof(float));
+                    out.write(reinterpret_cast<const char*>(&(*iter_y)), sizeof(float));
+                    out.write(reinterpret_cast<const char*>(&(*iter_z)), sizeof(float));
+                    out.write(reinterpret_cast<const char*>(&(*iter_intensity)), sizeof(float));
+                    out.write(reinterpret_cast<const char*>(&(*iter_ring)), sizeof(uint16_t));
+                    out.write(reinterpret_cast<const char*>(&(*iter_timestamp)), sizeof(double));
+                 }
+            }
         } else {
             RCLCPP_ERROR(node_->get_logger(), "Unsupported LiDAR type: %s", lidar_type_.c_str());
         }
