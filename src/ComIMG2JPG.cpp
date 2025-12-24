@@ -1,16 +1,19 @@
-#include "bag_extractor/ComIMG2JPG.hpp"
+// Developer: Mike Degany, mike.degany@gmail.com
 
-namespace bag_extractor
+#include "ros2bag_extractor/ComIMG2JPG.hpp"
+#include <rclcpp/serialization.hpp>
+
+namespace ros2bag_extractor
 {
 
-    ComIMG2JPG::ComIMG2JPG(ros::NodeHandle &nodeHandle)
-        : nodeHandle_(nodeHandle)
+    ComIMG2JPG::ComIMG2JPG(rclcpp::Node::SharedPtr node)
+        : node_(node)
     {
 
         if (!readParameters_())
         {
-            ROS_ERROR("Could not read parameters.");
-            ros::requestShutdown();
+            RCLCPP_ERROR(node_->get_logger(), "Could not read parameters.");
+            rclcpp::shutdown();
         }
     }
 
@@ -20,117 +23,115 @@ namespace bag_extractor
 
     void ComIMG2JPG::extract()
     {
-
-        // Init a counter (Not used right now)
-        //counter_ = 0;
-
-        ROS_INFO("Successfully launched node.");
-        ROS_INFO("Topic: %s", topic_.c_str());
+        RCLCPP_INFO(node_->get_logger(), "Successfully launched node.");
+        RCLCPP_INFO(node_->get_logger(), "Topic: %s", topic_.c_str());
 
         // Get the device name for the file name.
         device_ = utils::get_device(folder_);
 
-        // Open the bag using the bagname path.
-        bag_.open(bagName_);
-
-        // Declare the default time query to use if the time was not specified.
-
-        /* A workaround to check if the time is valid for the 
-        specified bag would be to create a preliminar ros::View without 
-        the time param to extract the max and min times of the bag 
-        and check that the selected ones are in between. */
-
-        ros::Time ros_start_filter = ros::TIME_MIN;
-        ros::Time ros_end_filter = ros::TIME_MAX;
-
-        // If the time was specified, modify the time query.
-        setTimeFilters_(ros_start_filter, ros_end_filter);
-
-        // Create the topic queryto extract information about.
-        rosbag::View view(bag_, rosbag::TopicQuery(topic_), ros_start_filter, ros_end_filter);
-
-        // Initialize time data for progress indicator.
-        uint64_t begin_time = view.getBeginTime().toNSec();
-        uint64_t end_time = view.getEndTime().toNSec();
-        uint64_t duration = end_time - begin_time;
-
-        for (rosbag::MessageInstance const m : view)
-        {
-            // Get the message instance from the iterator.
-            sensor_msgs::CompressedImageConstPtr msg = m.instantiate<sensor_msgs::CompressedImage>();
-
-            // Compute and show the progress.
-            uint64_t m_time = m.getTime().toNSec();
-            float progress = (float)(m_time - begin_time) / (float)duration * 100;
-            ROS_INFO("Processing image message ( %.2f%% )", progress);
-
-            // Process the imu msg and write to file.
-            imgMsgProcess_(msg);
-
-            // Break the loop in case of shutdown.
-            if (!ros::ok())
-            {
-                ROS_INFO("ROS shutdown!");
-                bag_.close();
-                return;
-            }
+        rosbag2_cpp::Reader reader;
+        try {
+            reader.open(bagName_);
+        } catch (const std::exception& e) {
+            RCLCPP_ERROR(node_->get_logger(), "Failed to open bag: %s. Error: %s", bagName_.c_str(), e.what());
+            return;
         }
 
-        bag_.close();
-        ROS_INFO("Finished!");
+        // Filter by topic
+        rosbag2_storage::StorageFilter storage_filter;
+        storage_filter.topics.push_back(topic_);
+        reader.set_filter(storage_filter);
+
+        // Get metadata for progress
+        const auto& metadata = reader.get_metadata();
+        uint64_t bag_duration_ns = metadata.duration.count();
+        uint64_t bag_start_time_ns = metadata.starting_time.time_since_epoch().count();
+
+        // Time filter conversion (double seconds -> uint64 nanoseconds)
+        uint64_t start_filter_ns = 0;
+        uint64_t end_filter_ns = UINT64_MAX;
+
+        if (start_time_filter_ >= 0) {
+            start_filter_ns = static_cast<uint64_t>(start_time_filter_ * 1e9);
+            RCLCPP_INFO(node_->get_logger(), "Start time filter set: %.2f", start_time_filter_);
+        }
+        if (end_time_filter_ >= 0) {
+            end_filter_ns = static_cast<uint64_t>(end_time_filter_ * 1e9);
+            RCLCPP_INFO(node_->get_logger(), "End time filter set: %.2f", end_time_filter_);
+        }
+
+        rclcpp::Serialization<sensor_msgs::msg::CompressedImage> serialization;
+
+        while (reader.has_next() && rclcpp::ok())
+        {
+            auto bag_message = reader.read_next();
+            
+            if (bag_message->topic_name != topic_) continue;
+
+            uint64_t msg_time_ns = bag_message->time_stamp;
+
+            // Apply time filter
+            if (msg_time_ns < start_filter_ns) continue;
+            if (msg_time_ns > end_filter_ns) break; 
+
+            // Progress
+            if (bag_duration_ns > 0) {
+                float progress = (float)(msg_time_ns - bag_start_time_ns) / (float)bag_duration_ns * 100.0;
+                RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "Processing image message ( %.2f%% )", progress);
+            }
+
+            sensor_msgs::msg::CompressedImage::SharedPtr msg = std::make_shared<sensor_msgs::msg::CompressedImage>();
+            
+            // Deserialize
+            rclcpp::SerializedMessage serialized_msg(*bag_message->serialized_data);
+            serialization.deserialize_message(&serialized_msg, msg.get());
+
+            imgMsgProcess_(msg);
+        }
+
+        RCLCPP_INFO(node_->get_logger(), "Finished!");
     }
 
-    void ComIMG2JPG::imgMsgProcess_(const sensor_msgs::CompressedImageConstPtr &msg)
+    void ComIMG2JPG::imgMsgProcess_(const sensor_msgs::msg::CompressedImage::SharedPtr msg)
     {
-        
-        double timestamp = msg->header.stamp.toSec();
+        double timestamp = rclcpp::Time(msg->header.stamp).seconds();
 
         std::string filename = utils::get_file_name(folder_, device_, timestamp, EXTENSION_);
 
-        ROS_INFO("Saving image into: %s", filename.c_str());
+        RCLCPP_DEBUG(node_->get_logger(), "Saving image into: %s", filename.c_str());
 
-        cv_bridge::CvImagePtr img = cv_bridge::toCvCopy(msg);
-
-        cv::imwrite(filename, img->image);
-    }
-
-    void ComIMG2JPG::setTimeFilters_(ros::Time &start, ros::Time &end)
-    {
-
-        // Set the time filters if they were set.
-        if (start_time_filter_ >= 0)
-        {
-            ROS_INFO("Start time set. Filter set at: %f", start_time_filter_);
-            start = ros::Time(start_time_filter_);
+        try {
+            cv_bridge::CvImagePtr img = cv_bridge::toCvCopy(msg, "bgr8");
+            if (!cv::imwrite(filename, img->image)) {
+                 RCLCPP_WARN(node_->get_logger(), "Failed to write image to %s", filename.c_str());
+            }
+        } catch (cv_bridge::Exception& e) {
+            RCLCPP_ERROR(node_->get_logger(), "cv_bridge exception: %s", e.what());
         }
-
-        if (end_time_filter_ >= 0)
-        {
-            ROS_INFO("End time set. Filter set at: %f", end_time_filter_);
-            end = ros::Time(end_time_filter_);
-        }
-
-        ROS_INFO("Start filtering at: %f", start.toSec());
-
-        ROS_INFO("End filtering at: %f", end.toSec());
     }
 
     bool ComIMG2JPG::readParameters_()
     {
-        if (!nodeHandle_.getParam("folder", folder_))
-            return false;
-        if (!nodeHandle_.getParam("topic", topic_))
-            return false;
-        if (!nodeHandle_.getParam("bag", bagName_))
-            return false;
+        node_->declare_parameter<std::string>("folder", "");
+        node_->declare_parameter<std::string>("topic", "");
+        node_->declare_parameter<std::string>("bag", "");
+        node_->declare_parameter<double>("start_time", -1.0);
+        node_->declare_parameter<double>("end_time", -1.0);
 
-        // Init the time filters if specified or -1 otherwise.
-        if (!nodeHandle_.getParam("start_time", start_time_filter_))
-            start_time_filter_ = -1;
-        if (!nodeHandle_.getParam("end_time", end_time_filter_))
-            end_time_filter_ = -1;
+        if (!node_->get_parameter("folder", folder_)) return false;
+        if (!node_->get_parameter("topic", topic_)) return false;
+        if (!node_->get_parameter("bag", bagName_)) return false;
+
+        node_->get_parameter("start_time", start_time_filter_);
+        node_->get_parameter("end_time", end_time_filter_);
+
+        if (folder_.empty() || topic_.empty() || bagName_.empty()) {
+            RCLCPP_ERROR(node_->get_logger(), "Missing required parameters (folder, topic, bag)");
+            return false;
+        }
 
         return true;
     }
 
-} // namespace bag_extractor
+} // namespace ros2bag_extractor
+

@@ -1,16 +1,17 @@
-#include <ros/ros.h>
+// Developer: Mike Degany, mike.degany@gmail.com
 
-#include <bag_extractor/ComIMG2JPG.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include "ros2bag_extractor/ComIMG2JPG.hpp"
 
-int main (int argc, char** argv)
+int main(int argc, char** argv)
 {
-  // Initialize ROS
-  ros::init (argc, argv, "Comimg2jpg");
-  ros::NodeHandle nodeHandle("~");
+  rclcpp::init(argc, argv);
+  auto node = rclcpp::Node::make_shared("Comimg2jpg");
 
-  bag_extractor::ComIMG2JPG img2jpg(nodeHandle);
+  ros2bag_extractor::ComIMG2JPG img2jpg(node);
   img2jpg.extract();
   
-  ros::spin ();
-
+  rclcpp::shutdown();
+  return 0;
 }
+

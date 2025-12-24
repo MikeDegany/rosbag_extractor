@@ -1,19 +1,19 @@
-#include "bag_extractor/IMU2TXT.hpp"
+// Developer: Mike Degany, mike.degany@gmail.com
 
-namespace bag_extractor
+#include "ros2bag_extractor/IMU2TXT.hpp"
+#include <rclcpp/serialization.hpp>
+
+namespace ros2bag_extractor
 {
 
-    IMU2TXT::IMU2TXT(ros::NodeHandle &nodeHandle)
-        : nodeHandle_(nodeHandle)
+    IMU2TXT::IMU2TXT(rclcpp::Node::SharedPtr node)
+        : node_(node)
     {
-
         if (!readParameters_())
         {
-            ROS_ERROR("Could not read parameters.");
-            ros::requestShutdown();
+            RCLCPP_ERROR(node_->get_logger(), "Could not read parameters.");
+            rclcpp::shutdown();
         }
-
-        ROS_INFO("Successfully launched node.");
     }
 
     IMU2TXT::~IMU2TXT()
@@ -23,7 +23,6 @@ namespace bag_extractor
     void IMU2TXT::extract()
     {
         // Create the file in the specified path.
-        // std::string filename = "./" + folder_ + "imu.txt";
         std::string filename = folder_ + "imu.txt";
 
         // Open the file to store the data.
@@ -32,89 +31,88 @@ namespace bag_extractor
         // Check if the file was opened correctly.
         if (!out_)
         {
-            ROS_ERROR("Problem opening the file: %s!!!", filename.c_str());
-            ros::requestShutdown();
+            RCLCPP_ERROR(node_->get_logger(), "Problem opening the file: %s!!!", filename.c_str());
+            return;
         }
 
-        // Init a counter (Not used right now)
-        //counter_ = 0;
+        RCLCPP_INFO(node_->get_logger(), "Topic: %s", topic_.c_str());
+        RCLCPP_INFO(node_->get_logger(), "Saving IMU data into: %s", filename.c_str());
 
-        
-        ROS_INFO("Topic: %s", topic_.c_str());
-        ROS_INFO("Saving IMU data into: %s", filename.c_str());
+        rosbag2_cpp::Reader reader;
+        try {
+            reader.open(bagName_);
+        } catch (const std::exception& e) {
+            RCLCPP_ERROR(node_->get_logger(), "Failed to open bag: %s. Error: %s", bagName_.c_str(), e.what());
+            out_.close();
+            return;
+        }
 
-        // Open the bag using the bagname path.
-        bag_.open(bagName_);
+        rosbag2_storage::StorageFilter storage_filter;
+        storage_filter.topics.push_back(topic_);
+        reader.set_filter(storage_filter);
 
-        // Declare the default time query to use if the time was not specified.
+        const auto& metadata = reader.get_metadata();
+        uint64_t bag_duration_ns = metadata.duration.count();
+        uint64_t bag_start_time_ns = metadata.starting_time.time_since_epoch().count();
 
-        /* A workaround to check if the time is valid for the 
-        specified bag would be to create a preliminar ros::View without 
-        the time param to extract the max and min times of the bag 
-        and check that the selected ones are in between. */
-        
-        ros::Time ros_start_filter = ros::TIME_MIN;
-        ros::Time ros_end_filter = ros::TIME_MAX;
+        uint64_t start_filter_ns = 0;
+        uint64_t end_filter_ns = UINT64_MAX;
 
-        // If the time was specified, modify the time query.
-        setTimeFilters_(ros_start_filter, ros_end_filter);
+        if (start_time_filter_ >= 0) {
+            start_filter_ns = static_cast<uint64_t>(start_time_filter_ * 1e9);
+        }
+        if (end_time_filter_ >= 0) {
+            end_filter_ns = static_cast<uint64_t>(end_time_filter_ * 1e9);
+        }
 
-        // Create the topic queryto extract information about.
-        rosbag::View view(bag_, rosbag::TopicQuery(topic_), ros_start_filter, ros_end_filter);
+        rclcpp::Serialization<sensor_msgs::msg::Imu> serialization;
 
-        // Initialize time data for progress indicator.
-        uint64_t begin_time = view.getBeginTime().toNSec();
-        uint64_t end_time = view.getEndTime().toNSec();
-        uint64_t duration = end_time - begin_time;
-
-        for (rosbag::MessageInstance const m : view)
+        while (reader.has_next() && rclcpp::ok())
         {
-            // Get the message instance from the iterator.
-            sensor_msgs::ImuConstPtr msg = m.instantiate<sensor_msgs::Imu>();
+            auto bag_message = reader.read_next();
+            if (bag_message->topic_name != topic_) continue;
 
-            // Compute and show the progress.
-            uint64_t m_time = m.getTime().toNSec();
-            float progress = (float)(m_time - begin_time) / (float)duration * 100;
-            ROS_INFO("Processing IMU message ( %.2f%% )", progress);
+            uint64_t msg_time_ns = bag_message->time_stamp;
 
-            // Process the imu msg and write to file.
-            imuMsgProcess_(msg);
+            if (msg_time_ns < start_filter_ns) continue;
+            if (msg_time_ns > end_filter_ns) break;
 
-            // Break the loop in case of shutdown.
-            if (!ros::ok())
-            {
-                ROS_INFO("ROS shutdown!");
-                bag_.close();
-                out_.close();
-                return;
+            if (bag_duration_ns > 0) {
+                float progress = (float)(msg_time_ns - bag_start_time_ns) / (float)bag_duration_ns * 100.0;
+                RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "Processing IMU message ( %.2f%% )", progress);
             }
+
+            sensor_msgs::msg::Imu::SharedPtr msg = std::make_shared<sensor_msgs::msg::Imu>();
+            rclcpp::SerializedMessage serialized_msg(*bag_message->serialized_data);
+            serialization.deserialize_message(&serialized_msg, msg.get());
+
+            imuMsgProcess_(msg);
         }
 
-        bag_.close();
         out_.close();
-        ROS_INFO("Finished!");
+        RCLCPP_INFO(node_->get_logger(), "Finished!");
     }
 
-    void IMU2TXT::imuMsgProcess_(const sensor_msgs::ImuConstPtr &msg)
+    void IMU2TXT::imuMsgProcess_(const sensor_msgs::msg::Imu::SharedPtr msg)
     {
         // Creates a quaternion with the message information.
-        tf::Quaternion q(
+        tf2::Quaternion q(
             msg->orientation.x,
             msg->orientation.y,
             msg->orientation.z,
             msg->orientation.w);
 
         // Generate a rotation matrix 3x3 from the quaternion.
-        tf::Matrix3x3 m(q);
+        tf2::Matrix3x3 m(q);
 
         double roll, pitch, yaw;
 
         m.getRPY(roll, pitch, yaw);
 
-       // Create the container for the string.
+        // Create the container for the string.
         std::ostringstream str;
 
-        str << fmt::format("{:0<10.9f}", msg->header.stamp.toSec()) << " ";
+        str << fmt::format("{:0<10.9f}", rclcpp::Time(msg->header.stamp).seconds()) << " ";
 
         str << roll << " ";
         str << pitch << " ";
@@ -130,46 +128,30 @@ namespace bag_extractor
 
         std::string r = str.str();
 
-        //ROS_INFO("Printing IMU sentence: \n%s", r.c_str());
         out_.write(r.c_str(), r.length());
-
-        //counter_++;
-    }
-
-    void IMU2TXT::setTimeFilters_(ros::Time &start, ros::Time &end)
-    {
-
-        // Set the time filters if they were set.
-        if (start_time_filter_ >= 0)
-        {
-            start = ros::Time(start_time_filter_);
-        }
-
-        if (end_time_filter_ >= 0)
-        {
-            end = ros::Time(end_time_filter_);
-        }
-
-        ROS_INFO("Start filtering at: %f", start.toSec());
-
-        ROS_INFO("End filtering at: %f", end.toSec());
     }
 
     bool IMU2TXT::readParameters_()
     {
-        if (!nodeHandle_.getParam("folder", folder_))
-            return false;
-        if (!nodeHandle_.getParam("topic", topic_))
-            return false;
-        if (!nodeHandle_.getParam("bag", bagName_))
-            return false;
+        node_->declare_parameter<std::string>("folder", "");
+        node_->declare_parameter<std::string>("topic", "");
+        node_->declare_parameter<std::string>("bag", "");
+        node_->declare_parameter<double>("start_time", -1.0);
+        node_->declare_parameter<double>("end_time", -1.0);
 
-        // Init the time filters if specified or -1 otherwise.
-        if (!nodeHandle_.getParam("start_time", start_time_filter_))
-            start_time_filter_ = -1;
-        if (!nodeHandle_.getParam("end_time", end_time_filter_))
-            end_time_filter_ = -1;
+        if (!node_->get_parameter("folder", folder_)) return false;
+        if (!node_->get_parameter("topic", topic_)) return false;
+        if (!node_->get_parameter("bag", bagName_)) return false;
+
+        node_->get_parameter("start_time", start_time_filter_);
+        node_->get_parameter("end_time", end_time_filter_);
+
+        if (folder_.empty() || topic_.empty() || bagName_.empty()) {
+             RCLCPP_ERROR(node_->get_logger(), "Missing required parameters");
+             return false;
+        }
         return true;
     }
 
-} // namespace bag_extractor
+} // namespace ros2bag_extractor
+

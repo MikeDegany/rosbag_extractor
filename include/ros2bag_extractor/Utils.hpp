@@ -1,3 +1,5 @@
+// Developer: Mike Degany, mike.degany@gmail.com
+
 #pragma once
 
 // STD
@@ -10,7 +12,7 @@
 // fmt
 #include <fmt/core.h>
 
-namespace bag_extractor
+namespace ros2bag_extractor
 {
 
 namespace utils
@@ -28,4 +30,5 @@ std::vector<std::string> split_strings(std::string const &str, char const &delim
 
 } // namespace utils
 
-} // namespace bag_extractor
+} // namespace ros2bag_extractor
+

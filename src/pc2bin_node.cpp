@@ -1,16 +1,17 @@
-#include <ros/ros.h>
+// Developer: Mike Degany, mike.degany@gmail.com
 
-#include <bag_extractor/PC2BIN.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include "ros2bag_extractor/PC2BIN.hpp"
 
-int main (int argc, char** argv)
+int main(int argc, char** argv)
 {
-  // Initialize ROS
-  ros::init (argc, argv, "pc2bin");
-  ros::NodeHandle nodeHandle("~");
+  rclcpp::init(argc, argv);
+  auto node = rclcpp::Node::make_shared("pc2bin");
 
-  bag_extractor::PC2BIN pc2bin(nodeHandle);
+  ros2bag_extractor::PC2BIN pc2bin(node);
   pc2bin.extract();
   
-  ros::spin ();
-
+  rclcpp::shutdown();
+  return 0;
 }
+

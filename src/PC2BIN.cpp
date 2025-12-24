@@ -1,19 +1,21 @@
-#include "bag_extractor/PC2BIN.hpp"
+// Developer: Mike Degany, mike.degany@gmail.com
 
-namespace bag_extractor
+#include "ros2bag_extractor/PC2BIN.hpp"
+#include <rclcpp/serialization.hpp>
+#include <cmath> // for isnan
+
+namespace ros2bag_extractor
 {
 
-    PC2BIN::PC2BIN(ros::NodeHandle &nodeHandle)
-        : nodeHandle_(nodeHandle)
+    PC2BIN::PC2BIN(rclcpp::Node::SharedPtr node)
+        : node_(node)
     {
 
         if (!readParameters_())
         {
-            ROS_ERROR("Could not read parameters.");
-            ros::requestShutdown();
+            RCLCPP_ERROR(node_->get_logger(), "Could not read parameters.");
+            rclcpp::shutdown();
         }
-
-        ROS_INFO("Successfully launched node.");
     }
 
     PC2BIN::~PC2BIN()
@@ -22,98 +24,91 @@ namespace bag_extractor
 
     void PC2BIN::extract()
     {
-        // Init a counter for the file names.
-        //counter_ = 0;
-
-        ROS_INFO("Topic: %s", topic_.c_str());
+        RCLCPP_INFO(node_->get_logger(), "Topic: %s", topic_.c_str());
 
         // Get the device name for the file name.
         device_ = utils::get_device(folder_);
 
-        // Open the bag using the bagname path.
-        bag_.open(bagName_);
-
-        // Declare the default time query to use if the time was not specified.
-        
-     
-        /* A workaround to check if the time is valid for the 
-        specified bag would be to create a preliminar ros::View without 
-        the time param to extract the max and min times of the bag 
-        and check that the selected ones are in between. */
-           
-        ros::Time ros_start_filter = ros::TIME_MIN;
-        ros::Time ros_end_filter = ros::TIME_MAX;
-
-        // If the time was specified, modify the time query.
-        setTimeFilters_(ros_start_filter, ros_end_filter);
-
-        // Create the topic queryto extract information about.
-        rosbag::View view(bag_, rosbag::TopicQuery(topic_), ros_start_filter, ros_end_filter);
-
-        // Initialize time data for progress indicator.
-        uint64_t begin_time = view.getBeginTime().toNSec();
-        uint64_t end_time = view.getEndTime().toNSec();
-        uint64_t duration = end_time - begin_time;
-
-        for (rosbag::MessageInstance const m : view)
-        {
-            // Get the message instance from the iterator.
-            sensor_msgs::PointCloud2ConstPtr msg = m.instantiate<sensor_msgs::PointCloud2>();
-
-            // Compute and show the progress.
-            uint64_t m_time = m.getTime().toNSec();
-            float progress = (float)(m_time - begin_time) / (float)duration * 100;
-            ROS_INFO("Processing PC message ( %.2f%% )", progress);
-
-            // Process the imu msg and write to file.
-            pcMsgProcess_(msg);
-
-            // Break the loop in case of shutdown.
-            if (!ros::ok())
-            {
-                ROS_INFO("ROS shutdown!");
-                bag_.close();
-                return;
-            }
+        rosbag2_cpp::Reader reader;
+        try {
+            reader.open(bagName_);
+        } catch (const std::exception& e) {
+            RCLCPP_ERROR(node_->get_logger(), "Failed to open bag: %s. Error: %s", bagName_.c_str(), e.what());
+            return;
         }
 
-        bag_.close();
-        ROS_INFO("Finished!");
+        rosbag2_storage::StorageFilter storage_filter;
+        storage_filter.topics.push_back(topic_);
+        reader.set_filter(storage_filter);
+
+        const auto& metadata = reader.get_metadata();
+        uint64_t bag_duration_ns = metadata.duration.count();
+        uint64_t bag_start_time_ns = metadata.starting_time.time_since_epoch().count();
+
+        uint64_t start_filter_ns = 0;
+        uint64_t end_filter_ns = UINT64_MAX;
+
+        if (start_time_filter_ >= 0) {
+            start_filter_ns = static_cast<uint64_t>(start_time_filter_ * 1e9);
+        }
+        if (end_time_filter_ >= 0) {
+            end_filter_ns = static_cast<uint64_t>(end_time_filter_ * 1e9);
+        }
+
+        rclcpp::Serialization<sensor_msgs::msg::PointCloud2> serialization;
+
+        while (reader.has_next() && rclcpp::ok())
+        {
+            auto bag_message = reader.read_next();
+            if (bag_message->topic_name != topic_) continue;
+
+            uint64_t msg_time_ns = bag_message->time_stamp;
+
+            if (msg_time_ns < start_filter_ns) continue;
+            if (msg_time_ns > end_filter_ns) break;
+
+            if (bag_duration_ns > 0) {
+                float progress = (float)(msg_time_ns - bag_start_time_ns) / (float)bag_duration_ns * 100.0;
+                RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "Processing PC message ( %.2f%% )", progress);
+            }
+
+            sensor_msgs::msg::PointCloud2::SharedPtr msg = std::make_shared<sensor_msgs::msg::PointCloud2>();
+            rclcpp::SerializedMessage serialized_msg(*bag_message->serialized_data);
+            serialization.deserialize_message(&serialized_msg, msg.get());
+
+            pcMsgProcess_(msg);
+        }
+
+        RCLCPP_INFO(node_->get_logger(), "Finished!");
     }
 
-    void PC2BIN::pcMsgProcess_(const sensor_msgs::PointCloud2ConstPtr &msg)
+    void PC2BIN::pcMsgProcess_(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
     {
-        double timestamp = msg->header.stamp.toSec();
+        double timestamp = rclcpp::Time(msg->header.stamp).seconds();
 
         std::string filename = utils::get_file_name(folder_, device_, timestamp, EXTENSION_);
 
-        ROS_INFO("Saving PointCloud into: %s", filename.c_str());
+        RCLCPP_DEBUG(node_->get_logger(), "Saving PointCloud into: %s", filename.c_str());
 
         std::ofstream out;
-
         out.open(filename.c_str(), std::ios::binary);
 
-        // Check if the file was opened correctly.
-        if (!out_)
+        if (!out)
         {
-            ROS_ERROR("Problem opening the file: %s!!!", filename.c_str());
-            ros::requestShutdown();
+            RCLCPP_ERROR(node_->get_logger(), "Problem opening the file: %s!!!", filename.c_str());
+            return;
         }
 
-        // Create iterator for the data
-        // for (sensor_msgs::PointCloud2ConstIterator<float> it(*msg, "x"); it != it.end(); ++it)
-        // {
-        //     out.write(reinterpret_cast<const char *>(&it[0]), sizeof(float) * 3);
-        //     out.write(reinterpret_cast<const char *>(&it[4]), sizeof(float));
-        // }
         sensor_msgs::PointCloud2ConstIterator<float> iter_x(*msg, "x");
         sensor_msgs::PointCloud2ConstIterator<float> iter_y(*msg, "y");
         sensor_msgs::PointCloud2ConstIterator<float> iter_z(*msg, "z");
 
         if (lidar_type_ == "Velodyne") {
+            // Check fields existence? Assuming valid messages for now.
             sensor_msgs::PointCloud2ConstIterator<float> iter_intensity(*msg, "intensity");
             sensor_msgs::PointCloud2ConstIterator<uint16_t> iter_ring(*msg, "ring");
             sensor_msgs::PointCloud2ConstIterator<float> iter_time(*msg, "time");
+            
             for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_intensity, ++iter_ring, ++iter_time) {
                 if (!std::isnan(*iter_x) && !std::isnan(*iter_y) && !std::isnan(*iter_z)) {
                     out.write(reinterpret_cast<const char*>(&(*iter_x)), sizeof(float));
@@ -131,6 +126,7 @@ namespace bag_extractor
             sensor_msgs::PointCloud2ConstIterator<uint16_t> iter_ring(*msg, "ring");
             sensor_msgs::PointCloud2ConstIterator<uint16_t> iter_ambient(*msg, "ambient");
             sensor_msgs::PointCloud2ConstIterator<uint32_t> iter_range(*msg, "range");
+            
             for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_intensity, ++iter_t, ++iter_reflectivity, ++iter_ring, ++iter_ambient, ++iter_range) {
                 if (!std::isnan(*iter_x) && !std::isnan(*iter_y) && !std::isnan(*iter_z)) {
                     out.write(reinterpret_cast<const char*>(&(*iter_x)), sizeof(float));
@@ -145,10 +141,10 @@ namespace bag_extractor
                 }
             }
         } else if (lidar_type_ == "Livox") {
-            // sensor_msgs::PointCloud2ConstIterator<uint8_t> iter_reflectivity(*msg, "reflectivity");
-            sensor_msgs::PointCloud2ConstIterator<float> iter_intensity(*msg, "intensity");  
+             sensor_msgs::PointCloud2ConstIterator<float> iter_intensity(*msg, "intensity");  
             sensor_msgs::PointCloud2ConstIterator<uint8_t> iter_tag(*msg, "tag");
             sensor_msgs::PointCloud2ConstIterator<uint8_t> iter_line(*msg, "line");
+            
             for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_intensity, ++iter_tag, ++iter_line) {
                 if (!std::isnan(*iter_x) && !std::isnan(*iter_y) && !std::isnan(*iter_z)) {
                     out.write(reinterpret_cast<const char*>(&(*iter_x)), sizeof(float));
@@ -160,47 +156,35 @@ namespace bag_extractor
                 }
             }
         } else {
-            ROS_ERROR("Unsupported LiDAR type: %s", lidar_type_.c_str());
+            RCLCPP_ERROR(node_->get_logger(), "Unsupported LiDAR type: %s", lidar_type_.c_str());
         }
         out.close();
     }
 
-    void PC2BIN::setTimeFilters_(ros::Time &start, ros::Time &end)
-    {
-
-        // Set the time filters if they were set.
-        if (start_time_filter_ >= 0)
-        {
-            start = ros::Time(start_time_filter_);
-        }
-
-        if (end_time_filter_ >= 0)
-        {
-            end = ros::Time(end_time_filter_);
-        }
-
-        ROS_INFO("Start filtering at: %f", start.toSec());
-
-        ROS_INFO("End filtering at: %f", end.toSec());
-    }
-
     bool PC2BIN::readParameters_()
     {
-        if (!nodeHandle_.getParam("folder", folder_))
-            return false;
-        if (!nodeHandle_.getParam("topic", topic_))
-            return false;
-        if (!nodeHandle_.getParam("lidar_type", lidar_type_))
-            return false;
-        if (!nodeHandle_.getParam("bag", bagName_))
-            return false;
+        node_->declare_parameter<std::string>("folder", "");
+        node_->declare_parameter<std::string>("topic", "");
+        node_->declare_parameter<std::string>("lidar_type", "");
+        node_->declare_parameter<std::string>("bag", "");
+        node_->declare_parameter<double>("start_time", -1.0);
+        node_->declare_parameter<double>("end_time", -1.0);
 
-        // Init the time filters if specified or -1 otherwise.
-        if (!nodeHandle_.getParam("start_time", start_time_filter_))
-            start_time_filter_ = -1;
-        if (!nodeHandle_.getParam("end_time", end_time_filter_))
-            end_time_filter_ = -1;
+        if (!node_->get_parameter("folder", folder_)) return false;
+        if (!node_->get_parameter("topic", topic_)) return false;
+        if (!node_->get_parameter("lidar_type", lidar_type_)) return false;
+        if (!node_->get_parameter("bag", bagName_)) return false;
+
+        node_->get_parameter("start_time", start_time_filter_);
+        node_->get_parameter("end_time", end_time_filter_);
+        
+        if (folder_.empty() || topic_.empty() || lidar_type_.empty() || bagName_.empty()) {
+            RCLCPP_ERROR(node_->get_logger(), "Missing required parameters");
+            return false;
+        }
+
         return true;
     }
 
-} // namespace bag_extractor
+} // namespace ros2bag_extractor
+

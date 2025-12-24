@@ -1,4 +1,5 @@
 #!/bin/bash
+# Developer: Mike Degany, mike.degany@gmail.com
 
 folder=
 if [[ $1 = -f ]]; then
@@ -14,11 +15,6 @@ else
     folder=raw_data/
 fi
 ### Script to create nested directories to store the output data from the bag.
-# while [[ ! -z $1 ]] && [[ $1 != *__* ]]; do
-#     mkdir -p ~/GEODE_RAWDATA/$folder$1
-#     echo "Created ~/GEODE_RAWDATA/$folder$1"
-#     shift
-# done
 
 while [[ ! -z $1 ]] && [[ $1 != *__* ]]; do
     mkdir -p $folder$1/

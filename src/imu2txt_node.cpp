@@ -1,16 +1,17 @@
-#include <ros/ros.h>
+// Developer: Mike Degany, mike.degany@gmail.com
 
-#include <bag_extractor/IMU2TXT.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include "ros2bag_extractor/IMU2TXT.hpp"
 
-int main (int argc, char** argv)
+int main(int argc, char** argv)
 {
-  // Initialize ROS
-  ros::init (argc, argv, "imu2bin");
-  ros::NodeHandle nodeHandle("~");
+  rclcpp::init(argc, argv);
+  auto node = rclcpp::Node::make_shared("imu2txt");
 
-  bag_extractor::IMU2TXT imu2txt(nodeHandle);
+  ros2bag_extractor::IMU2TXT imu2txt(node);
   imu2txt.extract();
-
-  ros::spin ();
-
+  
+  rclcpp::shutdown();
+  return 0;
 }
+

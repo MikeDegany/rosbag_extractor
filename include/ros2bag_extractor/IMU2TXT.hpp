@@ -1,28 +1,29 @@
+// Developer: Mike Degany, mike.degany@gmail.com
+
 #pragma once
 
-#include "bag_extractor/Utils.hpp"
+#include "ros2bag_extractor/Utils.hpp"
 
-// ROS
-#include <ros/ros.h>
+// ROS 2
+#include <rclcpp/rclcpp.hpp>
 
-// Quaternion conversion
-#include <tf/tf.h>
-
-// Bag reading and processing
-#include <rosbag/bag.h>
-#include <rosbag/view.h>
+// Bag reading
+#include <rosbag2_cpp/reader.hpp>
+#include <rosbag2_storage/storage_options.hpp>
 
 // IMU specific includes
-#include <sensor_msgs/Imu.h>
+#include <sensor_msgs/msg/imu.hpp>
 
-// fmt
-#include <fmt/core.h>
+// TF2
+#include <tf2/LinearMath/Quaternion.h>
+#include <tf2/LinearMath/Matrix3x3.h>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 // STD
 #include <string>
 #include <iostream>
 
-namespace bag_extractor
+namespace ros2bag_extractor
 {
 
 /*!
@@ -34,9 +35,9 @@ class IMU2TXT
 public:
     /*!
      * Constructor.
-     * @param nodeHandle the ROS node handle.
+     * @param node The ROS 2 node.
      */
-    IMU2TXT(ros::NodeHandle &nodeHandle);
+    IMU2TXT(rclcpp::Node::SharedPtr node);
 
     /*!
      * Destructor;
@@ -56,23 +57,13 @@ private:
     bool readParameters_();
 
     /*!
-     * Set the time queries if the time limits have been set.
-     * @param start the starting ros time for the query.
-     * @param end the end ros time for the query.
-     */
-    void setTimeFilters_(ros::Time &start, ros::Time &end);
-
-    /*!
      * Method to process the message obtained from the message instance.
      * @param msg the message to process.
      */
-    void imuMsgProcess_(const sensor_msgs::ImuConstPtr &msg);
+    void imuMsgProcess_(const sensor_msgs::msg::Imu::SharedPtr msg);
 
-    //! ROS node handle.
-    ros::NodeHandle &nodeHandle_;
-
-    //! Counter for the number of msgs (USED FOR SEQUENCING)
-    //int counter_;
+    //! ROS node.
+    rclcpp::Node::SharedPtr node_;
 
     //! Folder name for the saved IMU data
     std::string folder_;
@@ -86,9 +77,6 @@ private:
     //! Bag name
     std::string bagName_;
 
-    //! Rosbag
-    rosbag::Bag bag_;
-
     double start_time_filter_;
     double end_time_filter_;
 
@@ -96,4 +84,5 @@ private:
     const std::string EXTENSION_ = ".txt";
 };
 
-} // namespace bag_extractor
+} // namespace ros2bag_extractor
+
